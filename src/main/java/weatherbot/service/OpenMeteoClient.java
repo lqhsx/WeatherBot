@@ -23,7 +23,9 @@ public class OpenMeteoClient implements WeatherClient {
     private static final String CURRENT_PARAMS =
             "current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code"
                     + "&wind_speed_unit=ms&timezone=auto";
-
+    private static final String DAILY_PARAMS =
+            "daily=weather_code,temperature_2m_max,temperature_2m_min,wind_speed_10m_max,precipitation_probability_max"
+                    + "&wind_speed_unit=ms&timezone=auto&forecast_days=2";
 
     private static final int MAX_ATTEMPTS = 3;
 
@@ -37,15 +39,14 @@ public class OpenMeteoClient implements WeatherClient {
         this.objectMapper = new ObjectMapper();
     }
 
-    /** Для тестов: позволяет подставить свой HttpClient вместо настоящего. */
-    OpenMeteoClient(HttpClient httpClient) {
-        this.httpClient = httpClient;
-        this.objectMapper = new ObjectMapper();
-    }
-
     @Override
     public String fetchWeather(String normalizedCity) {
         return fetch(normalizedCity, CURRENT_PARAMS, this::parseCurrent);
+    }
+
+    @Override
+    public String fetchTomorrow(String normalizedCity) {
+        return fetch(normalizedCity, DAILY_PARAMS, this::parseTomorrow);
     }
 
     /** Находит координаты города, запрашивает прогноз с нужными параметрами и разбирает ответ. */

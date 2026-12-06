@@ -7,6 +7,8 @@ public enum BotState {
     WAITING_NAME,
     /** Ждём город пользователя. */
     WAITING_CITY,
+    /** Ждём новый город после команды «город». */
+    WAITING_NEW_CITY,
     /** Знакомство закончено, ждём команды. */
     WAITING_COMMAND,
     /** Пользователь ввёл «выход». */

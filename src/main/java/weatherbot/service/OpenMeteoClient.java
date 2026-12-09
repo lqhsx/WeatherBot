@@ -33,9 +33,14 @@ public class OpenMeteoClient implements WeatherClient {
     private final ObjectMapper objectMapper;
 
     public OpenMeteoClient() {
-        this.httpClient = HttpClient.newBuilder()
+        this(HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(15))
-                .build();
+                .build());
+    }
+
+    /** Конструктор для тестов: позволяет подставить свой HttpClient и не ходить в сеть. */
+    OpenMeteoClient(HttpClient httpClient) {
+        this.httpClient = httpClient;
         this.objectMapper = new ObjectMapper();
     }
 

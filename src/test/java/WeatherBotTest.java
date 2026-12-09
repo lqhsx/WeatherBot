@@ -8,7 +8,6 @@ import weatherbot.service.WeatherClient;
 import weatherbot.service.WeatherService;
 import weatherbot.storage.UserBank;
 
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -18,22 +17,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WeatherBotTest {
     private static final String UNKNOWN_COMMAND =
-            "Неизвестная команда. Доступные команды: погода, профиль, выход.";
+            "Неизвестная команда. Доступные команды: погода, город, профиль, выход.";
+
+    /** Подставной клиент погоды: без сети, для неизвестного города возвращает null. */
+    private static final WeatherClient FAKE_CLIENT = city -> switch (city) {
+        case "пермь" -> "сегодня дождь, целый день идет дождь, +5°C.";
+        case "москва" -> "сегодня облачно, возможен небольшой дождь, +15°C.";
+        default -> null;
+    };
 
     private UserBank userBank;
-    private WeatherClient fakeClient;
     private WeatherBot bot;
 
     @BeforeEach
     void setUp() {
         userBank = new UserBank();
-        fakeClient = city -> {
-            if ("Пермь".equalsIgnoreCase(city)) {
-                return "В Перми сегодня дождь, целый день идет дождь, +5°C.";
-            }
-            return "Прогноз для города " + city + " пока не добавлен.";
-        };
-        bot = new WeatherBot(userBank, new WeatherService(fakeClient));
+        bot = new WeatherBot(userBank, newService());
+    }
+
+    private WeatherService newService() {
+        return new WeatherService(FAKE_CLIENT);
     }
 
     /** Проводит знакомство: старт, имя, город. */
@@ -72,6 +75,13 @@ class WeatherBotTest {
     }
 
     @Test
+    @DisplayName("В подсказке нет удалённых команд «помощь» и «завтра»")
+    void hintHasNoRemovedCommands() {
+        assertFalse(WeatherBot.COMMANDS_HINT.contains("помощь"));
+        assertFalse(WeatherBot.COMMANDS_HINT.contains("завтра"));
+    }
+
+    @Test
     @DisplayName("После знакомства пользователь сохраняется в хранилище")
     void userIsSavedToBank() {
         register("Аня", "Пермь");
@@ -107,10 +117,38 @@ class WeatherBotTest {
     @DisplayName("Два бота с общим хранилищем выдают пользователям разные ID")
     void sharedBankGivesDifferentIds() {
         register("Аня", "Пермь");
-        WeatherBot secondBot = new WeatherBot(userBank, new WeatherService(fakeClient));
+        WeatherBot secondBot = new WeatherBot(userBank, newService());
         secondBot.start();
         secondBot.reply("Боря");
         assertTrue(secondBot.reply("Москва").contains("Твой ID в системе: 2"));
+    }
+
+    // ---------- Вернувшийся пользователь (консоль) ----------
+
+    @Test
+    @DisplayName("Вернувшийся пользователь узнаётся по имени, новый не создаётся")
+    void returningUserIsRecognized() {
+        register("Аня", "Пермь");
+
+        WeatherBot secondBot = new WeatherBot(userBank, newService());
+        secondBot.start();
+        String reply = secondBot.reply("  аня ");
+
+        assertEquals("С возвращением, Аня! Твой город: Пермь, ID: 1\n" + WeatherBot.COMMANDS_HINT, reply);
+        assertEquals(BotState.WAITING_COMMAND, secondBot.getState());
+        assertSame(userBank.findById(1), secondBot.getCurrentUser());
+        assertNull(userBank.findById(2));
+    }
+
+    @Test
+    @DisplayName("Вернувшийся пользователь сразу может пользоваться командами")
+    void returningUserCanUseCommands() {
+        register("Аня", "Пермь");
+
+        WeatherBot secondBot = new WeatherBot(userBank, newService());
+        secondBot.start();
+        secondBot.reply("Аня");
+        assertEquals("В Перми сегодня дождь, целый день идет дождь, +5°C.", secondBot.reply("погода"));
     }
 
     // ---------- Команды ----------
@@ -123,10 +161,25 @@ class WeatherBotTest {
     }
 
     @Test
-    @DisplayName("Команда «погода» для города не из базы выдаёт заглушку")
+    @DisplayName("«погода <город>» показывает погоду в другом городе, не меняя свой")
+    void weatherForOtherCity() {
+        register("Аня", "Пермь");
+        assertEquals("В Москве сегодня облачно, возможен небольшой дождь, +15°C.", bot.reply("погода москва"));
+        assertEquals("Пермь", bot.getCurrentUser().getCity());
+    }
+
+    @Test
+    @DisplayName("«погода <город>» понимает лишние пробелы и регистр")
+    void weatherForOtherCityIgnoresSpacesAndCase() {
+        register("Аня", "Пермь");
+        assertEquals(bot.reply("погода москва"), bot.reply("  ПОГОДА    Москва  "));
+    }
+
+    @Test
+    @DisplayName("Команда «погода» для города, который не нашёлся, выдаёт сообщение об ошибке")
     void weatherCommandForUnknownCity() {
         register("Аня", "Омск");
-        assertTrue(bot.reply("погода").startsWith("Прогноз для города Омск пока не добавлен"));
+        assertTrue(bot.reply("погода").startsWith("Не удалось получить прогноз для города Омск"));
     }
 
     @Test
@@ -154,6 +207,15 @@ class WeatherBotTest {
     }
 
     @Test
+    @DisplayName("Удалённые команды «помощь» и «завтра» теперь неизвестны")
+    void removedCommandsAreUnknown() {
+        register("Аня", "Пермь");
+        assertEquals(UNKNOWN_COMMAND, bot.reply("помощь"));
+        assertEquals(UNKNOWN_COMMAND, bot.reply("завтра"));
+        assertEquals(UNKNOWN_COMMAND, bot.reply("завтра москва"));
+    }
+
+    @Test
     @DisplayName("Команды можно вводить сколько угодно раз")
     void commandsCanBeRepeated() {
         register("Аня", "Пермь");
@@ -161,6 +223,40 @@ class WeatherBotTest {
             assertEquals("Твой профиль: Имя - Аня, Город - Пермь, ID - 1", bot.reply("профиль"));
         }
         assertFalse(bot.isFinished());
+    }
+
+    // ---------- Смена города ----------
+
+    @Test
+    @DisplayName("«город» меняет город пользователя")
+    void cityCommandChangesCity() {
+        register("Аня", "Пермь");
+        assertEquals("Твой текущий город: Пермь. Из какого города теперь?", bot.reply("город"));
+        assertEquals(BotState.WAITING_NEW_CITY, bot.getState());
+
+        assertEquals("Город изменён: Москва.", bot.reply("Москва"));
+        assertEquals(BotState.WAITING_COMMAND, bot.getState());
+        assertEquals("Москва", userBank.findById(1).getCity());
+        assertEquals("В Москве сегодня облачно, возможен небольшой дождь, +15°C.", bot.reply("погода"));
+        assertEquals("Твой профиль: Имя - Аня, Город - Москва, ID - 1", bot.reply("профиль"));
+    }
+
+    @Test
+    @DisplayName("Во время смены города команда не выполняется, а считается названием города")
+    void commandIsNotExecutedWhileChangingCity() {
+        register("Аня", "Пермь");
+        bot.reply("город");
+        assertEquals("Город изменён: выход.", bot.reply("выход"));
+        assertFalse(bot.isFinished());
+    }
+
+    @Test
+    @DisplayName("Смена города не создаёт нового пользователя")
+    void cityChangeDoesNotCreateUser() {
+        register("Аня", "Пермь");
+        bot.reply("город");
+        bot.reply("Москва");
+        assertNull(userBank.findById(2));
     }
 
     // ---------- Выход ----------
@@ -182,5 +278,87 @@ class WeatherBotTest {
         bot.reply("выход");
         assertEquals("Диалог завершён.", bot.reply("погода"));
         assertTrue(bot.isFinished());
+    }
+
+    // ---------- Чаты Telegram ----------
+
+    @Test
+    @DisplayName("Бот чата сохраняет пользователя вместе с chatId")
+    void chatBotSavesChatId() {
+        WeatherBot chatBot = new WeatherBot(userBank, newService(), 111);
+        chatBot.start();
+        chatBot.reply("Аня");
+        chatBot.reply("Пермь");
+        assertEquals(111, chatBot.getCurrentUser().getChatId());
+        assertSame(chatBot.getCurrentUser(), userBank.findByChatId(111));
+    }
+
+    @Test
+    @DisplayName("Два чата с одинаковым именем — два разных пользователя")
+    void sameNameInDifferentChats() {
+        WeatherBot first = new WeatherBot(userBank, newService(), 111);
+        WeatherBot second = new WeatherBot(userBank, newService(), 222);
+        first.start();
+        first.reply("Аня");
+        first.reply("Пермь");
+
+        second.start();
+        assertEquals("Из какого ты города?", second.reply("Аня")); // по имени в Telegram не ищем
+        assertTrue(second.reply("Москва").contains("Твой ID в системе: 2"));
+        assertEquals("Пермь", first.getCurrentUser().getCity());
+        assertEquals("Москва", second.getCurrentUser().getCity());
+    }
+
+    @Test
+    @DisplayName("Чат, который уже знакомился, узнаётся при start без вопросов")
+    void knownChatIsRecognizedOnStart() {
+        WeatherBot first = new WeatherBot(userBank, newService(), 111);
+        first.start();
+        first.reply("Аня");
+        first.reply("Пермь");
+
+        WeatherBot again = new WeatherBot(userBank, newService(), 111);
+        assertEquals("С возвращением, Аня! Твой город: Пермь, ID: 1\n" + WeatherBot.COMMANDS_HINT,
+                again.start());
+        assertEquals(BotState.WAITING_COMMAND, again.getState());
+        assertEquals("Твой профиль: Имя - Аня, Город - Пермь, ID - 1", again.reply("профиль"));
+    }
+
+    @Test
+    @DisplayName("Новый чат при start спрашивает имя")
+    void unknownChatIsAskedForName() {
+        WeatherBot chatBot = new WeatherBot(userBank, newService(), 333);
+        assertEquals("Привет! Я консольный погодный бот.\nДавай познакомимся. Как тебя зовут?",
+                chatBot.start());
+        assertEquals(BotState.WAITING_NAME, chatBot.getState());
+    }
+
+    @Test
+    @DisplayName("После смены города чат узнаётся уже с новым городом")
+    void changedCityIsRememberedByChat() {
+        WeatherBot first = new WeatherBot(userBank, newService(), 111);
+        first.start();
+        first.reply("Аня");
+        first.reply("Пермь");
+        first.reply("город");
+        first.reply("Москва");
+
+        WeatherBot again = new WeatherBot(userBank, newService(), 111);
+        assertTrue(again.start().contains("Твой город: Москва"));
+    }
+
+    @Test
+    @DisplayName("Пользователь консоли и пользователь чата с одним именем не смешиваются")
+    void consoleAndChatUsersAreSeparate() {
+        register("Аня", "Пермь"); // консоль, chatId = 0
+
+        WeatherBot chatBot = new WeatherBot(userBank, newService(), 111);
+        chatBot.start();
+        assertEquals("Из какого ты города?", chatBot.reply("Аня"));
+
+        WeatherBot secondConsole = new WeatherBot(userBank, newService());
+        secondConsole.start();
+        assertTrue(secondConsole.reply("Аня").startsWith("С возвращением, Аня!"));
+        assertEquals(1, secondConsole.getCurrentUser().getId());
     }
 }

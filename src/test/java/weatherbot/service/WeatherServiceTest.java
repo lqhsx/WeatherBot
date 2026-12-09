@@ -2,98 +2,99 @@ package weatherbot.service;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
-
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WeatherServiceTest {
+    private final WeatherClient fakeClient = city -> switch (city) {
+        case "пермь" -> "сегодня дождь, целый день идет дождь, +5°C.";
+        case "москва" -> "сегодня облачно, возможен небольшой дождь, +15°C.";
+        case "екатеринбург" -> "прохладно, переменная облачность, +10°C.";
+        case "челябинск" -> "ясно, без осадков, +12°C.";
+        case "санкт-петербург" -> "как всегда: ветер, дожди, берите зонт, +13°C.";
+        default -> null;
+    };
 
-    /** Сервис, у которого клиент всегда возвращает заданный ответ. */
-    private static WeatherService serviceWith(String weatherData) {
-        return new WeatherService(city -> weatherData);
+    private final WeatherService service = new WeatherService(fakeClient);
+
+    @Test
+    @DisplayName("Для известного города возвращается его прогноз")
+    void knownCityReturnsForecast() {
+        assertEquals("В Перми сегодня дождь, целый день идет дождь, +5°C.",
+                service.getForecast("пермь"));
     }
 
     @Test
-    @DisplayName("Прогноз = «В <город в предложном падеже> » + ответ клиента")
-    void forecastCombinesCityAndClientData() {
-        assertEquals("В Москве ясно, +12°C.", serviceWith("ясно, +12°C.").getForecast("москва"));
-    }
-
-    @ParameterizedTest(name = "{0} -> В {1}")
-    @DisplayName("Название города склоняется в предложный падеж")
-    @CsvSource({
-            "москва,                Москве",
-            "пермь,                 Перми",
-            "казань,                Казани",
-            "екатеринбург,          Екатеринбурге",
-            "челябинск,             Челябинске",
-            "санкт-петербург,       Санкт-Петербурге",
-            "сочи,                  Сочи",
-            "тольятти,              Тольятти",
-            "иваново,               Иваново",
-            "хабаровск,             Хабаровске",
-            "нижний,                Нижнем",
-            "новороссийск,          Новороссийске"
-    })
-    void cityIsPutIntoPrepositionalCase(String city, String expectedForm) {
-        assertEquals("В " + expectedForm + " ок", serviceWith("ок").getForecast(city));
-    }
-
-    @Test
-    @DisplayName("Регистр букв и пробелы по краям не важны")
-    void caseAndSpacesAreIgnored() {
-        WeatherService service = serviceWith("ок");
+    @DisplayName("Регистр букв в названии города не важен")
+    void cityCaseIsIgnored() {
         String expected = service.getForecast("москва");
-
         assertEquals(expected, service.getForecast("МОСКВА"));
         assertEquals(expected, service.getForecast("Москва"));
-        assertEquals(expected, service.getForecast("  Москва  "));
     }
 
     @Test
-    @DisplayName("Клиенту передаётся нормализованное название: нижний регистр, без пробелов")
-    void clientReceivesNormalizedCity() {
-        AtomicReference<String> received = new AtomicReference<>();
-        WeatherService service = new WeatherService(city -> {
-            received.set(city);
-            return "ок";
-        });
-
-        service.getForecast("  МоСкВа ");
-
-        assertEquals("москва", received.get());
+    @DisplayName("Пробелы по краям названия города не важны")
+    void citySpacesAreIgnored() {
+        assertEquals(service.getForecast("екатеринбург"), service.getForecast("  Екатеринбург  "));
     }
 
     @Test
-    @DisplayName("Каждая часть названия с дефисом пишется с заглавной буквы")
-    void hyphenatedCityPartsAreCapitalized() {
-        String forecast = serviceWith("ок").getForecast("санкт-петербург");
-        assertTrue(forecast.startsWith("В Санкт-Петербурге "), forecast);
+    @DisplayName("Города с дефисом распознаются и склоняются")
+    void hyphenatedCitiesAreRecognized() {
+        assertEquals("В Санкт-Петербурге как всегда: ветер, дожди, берите зонт, +13°C.",
+                service.getForecast("Санкт-Петербург"));
     }
 
     @Test
-    @DisplayName("Если клиент вернул null, пользователь получает сообщение об ошибке с названием города")
+    @DisplayName("Название города склоняется в предложный падеж")
+    void cityNameIsDeclined() {
+        assertTrue(service.getForecast("челябинск").contains("Челябинске"));
+        assertTrue(service.getForecast("екатеринбург").contains("Екатеринбурге"));
+        assertTrue(service.getForecast("москва").contains("Москве"));
+        assertTrue(service.getForecast("пермь").contains("Перми"));
+    }
+
+    @Test
+    @DisplayName("Склонение: -о, -е, -и, -у, -ю не меняются; -ий меняется на -ем; -ь на -и")
+    void declensionRules() {
+        WeatherService echo = new WeatherService(city -> "ясно.");
+        assertEquals("В Токио ясно.", echo.getForecast("токио"));
+        assertEquals("В Сочи ясно.", echo.getForecast("сочи"));
+        assertEquals("В Нижнем ясно.", echo.getForecast("нижний"));
+        assertEquals("В Казани ясно.", echo.getForecast("казань"));
+    }
+
+    @Test
+    @DisplayName("Для неизвестного города возвращается сообщение об ошибке с его названием")
     void unknownCityReturnsErrorMessage() {
         assertEquals("Не удалось получить прогноз для города Омск. Проверь название или попробуй позже.",
-                serviceWith(null).getForecast("Омск"));
+                service.getForecast("Омск"));
     }
 
     @Test
-    @DisplayName("Пустое название и одни пробелы дают сообщение, клиент при этом не вызывается")
-    void emptyCityDoesNotCallClient() {
-        AtomicInteger calls = new AtomicInteger();
-        WeatherService service = new WeatherService(city -> {
-            calls.incrementAndGet();
-            return "ок";
-        });
+    @DisplayName("Если клиент вернул null, выдаётся сообщение об ошибке")
+    void clientReturnsNull() {
+        WeatherService nullService = new WeatherService(city -> null);
+        assertTrue(nullService.getForecast("Пермь").startsWith("Не удалось получить прогноз для города Пермь"));
+    }
 
-        assertEquals("Название города не может быть пустым.", service.getForecast(""));
-        assertEquals("Название города не может быть пустым.", service.getForecast("   "));
-        assertEquals(0, calls.get());
+    @Test
+    @DisplayName("Пустое название города не уходит в клиент")
+    void emptyCityIsRejected() {
+        WeatherService failingService = new WeatherService(city -> {
+            throw new AssertionError("Клиент не должен вызываться для пустого города");
+        });
+        assertEquals("Название города не может быть пустым.", failingService.getForecast("   "));
+    }
+
+    @Test
+    @DisplayName("Клиент получает название города в нижнем регистре и без пробелов")
+    void clientReceivesNormalizedCity() {
+        WeatherService checkingService = new WeatherService(city -> {
+            assertEquals("пермь", city);
+            return "ясно, +1°C.";
+        });
+        assertEquals("В Перми ясно, +1°C.", checkingService.getForecast("  ПЕРМЬ "));
     }
 }

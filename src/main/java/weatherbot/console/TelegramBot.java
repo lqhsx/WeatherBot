@@ -3,10 +3,18 @@ package weatherbot.console;
 import org.telegram.telegrambots.client.okhttp.OkHttpTelegramClient;
 import org.telegram.telegrambots.longpolling.util.LongPollingSingleThreadUpdateConsumer;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
+import org.telegram.telegrambots.meta.api.objects.Location;
+import org.telegram.telegrambots.meta.api.objects.message.Message;
 import org.telegram.telegrambots.meta.api.objects.Update;
+import org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboardMarkup;
+import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.KeyboardButton;
+import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.KeyboardRow;
 import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
 import org.telegram.telegrambots.meta.generics.TelegramClient;
+import weatherbot.bot.BotState;
 import weatherbot.bot.WeatherBot;
+import weatherbot.service.NominatimGeocoder;
+import weatherbot.service.ReverseGeocoder;
 import weatherbot.service.WeatherService;
 import weatherbot.storage.UserBank;
 
@@ -26,14 +34,22 @@ public class TelegramBot implements LongPollingSingleThreadUpdateConsumer {
     private final UserBank userBank;
     private final WeatherService weatherService;
     private final TelegramClient telegramClient;
+    private final ReverseGeocoder geocoder;
+    private final ReplyKeyboardMarkup locationKeyboard = createLocationKeyboard();
 
     private final Map<Long, WeatherBot> sessions = new ConcurrentHashMap<>();
     private final ExecutorService[] workers = new ExecutorService[WORKERS];
 
     public TelegramBot(UserBank userBank, String botToken, WeatherService weatherService) {
+        this(userBank, botToken, weatherService, new NominatimGeocoder());
+    }
+
+    public TelegramBot(UserBank userBank, String botToken, WeatherService weatherService,
+                       ReverseGeocoder geocoder) {
         this.userBank = userBank;
         this.telegramClient = new OkHttpTelegramClient(botToken);
         this.weatherService = weatherService;
+        this.geocoder = geocoder;
         for (int i = 0; i < WORKERS; i++) {
             workers[i] = Executors.newSingleThreadExecutor();
         }
@@ -41,21 +57,51 @@ public class TelegramBot implements LongPollingSingleThreadUpdateConsumer {
 
     @Override
     public void consume(Update update) {
-        if (!update.hasMessage() || !update.getMessage().hasText()) {
+        if (!update.hasMessage()) {
             return;
         }
-        long chatId = update.getMessage().getChatId();
-        String text = update.getMessage().getText().trim();
+        Message message = update.getMessage();
+        long chatId = message.getChatId();
 
         // сразу передаём работу потоку чата и освобождаем поток, который принимает сообщения
-        workers[Math.floorMod(chatId, WORKERS)].submit(() -> handle(chatId, text));
+        if (message.hasLocation()) {
+            Location location = message.getLocation();
+            double latitude = location.getLatitude();
+            double longitude = location.getLongitude();
+            workers[Math.floorMod(chatId, WORKERS)]
+                    .submit(() -> handleLocation(chatId, latitude, longitude));
+        } else if (message.hasText()) {
+            String text = message.getText().trim();
+            workers[Math.floorMod(chatId, WORKERS)].submit(() -> handle(chatId, text));
+        }
+    }
+
+    /** Геолокация: определяем город по координатам и сохраняем его в профиль. */
+    private void handleLocation(long chatId, double latitude, double longitude) {
+        try {
+            WeatherBot bot = sessions.get(chatId);
+            if (bot == null) {
+                bot = new WeatherBot(userBank, weatherService, chatId, geocoder);
+                sessions.put(chatId, bot);
+                String greeting = bot.start();
+                if (bot.getState() != BotState.WAITING_COMMAND) {
+                    sendText(chatId, greeting); // чат новый: сначала знакомимся
+                    return;
+                }
+                // чат уже знаком (например, после перезапуска бота) — приветствие не нужно
+            }
+            sendText(chatId, bot.replyLocation(latitude, longitude));
+        } catch (Exception e) {
+            System.err.println("Ошибка обработки геолокации из чата " + chatId + ": " + e);
+            sendText(chatId, "Что-то пошло не так. Попробуй ещё раз.");
+        }
     }
 
     private void handle(long chatId, String text) {
         try {
             WeatherBot bot = sessions.get(chatId);
             if (bot == null || text.equals("/start")) {
-                bot = new WeatherBot(userBank, weatherService, chatId);
+                bot = new WeatherBot(userBank, weatherService, chatId, geocoder);
                 sessions.put(chatId, bot);
                 sendText(chatId, bot.start());
                 return;
@@ -76,11 +122,26 @@ public class TelegramBot implements LongPollingSingleThreadUpdateConsumer {
         SendMessage message = SendMessage.builder()
                 .chatId(chatId)
                 .text(text)
+                .replyMarkup(locationKeyboard)   // кнопка «Отправить геолокацию» под полем ввода
                 .build();
         try {
             telegramClient.execute(message);
         } catch (TelegramApiException e) {
             System.err.println("Telegram API Error: " + e.getMessage());
         }
+    }
+
+    /** Клавиатура из одной кнопки, которая отправляет текущее местоположение пользователя. */
+    private static ReplyKeyboardMarkup createLocationKeyboard() {
+        KeyboardButton button = KeyboardButton.builder()
+                .text("Отправить геолокацию")
+                .requestLocation(true)
+                .build();
+        KeyboardRow row = new KeyboardRow();
+        row.add(button);
+        return ReplyKeyboardMarkup.builder()
+                .keyboardRow(row)
+                .resizeKeyboard(true)
+                .build();
     }
 }

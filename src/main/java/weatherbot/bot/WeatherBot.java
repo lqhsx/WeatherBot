@@ -1,6 +1,7 @@
 package weatherbot.bot;
 
 import weatherbot.model.User;
+import weatherbot.service.ReverseGeocoder;
 import weatherbot.service.WeatherService;
 import weatherbot.storage.UserBank;
 
@@ -19,6 +20,7 @@ public class WeatherBot {
     private final UserBank userBank;
     private final WeatherService weatherService;
     private final long chatId;
+    private final ReverseGeocoder geocoder; // null, если определение по геолокации не подключено
 
     private BotState state = BotState.WAITING_NAME;
     private String pendingName;
@@ -28,11 +30,18 @@ public class WeatherBot {
         this(userBank, weatherService, 0);
     }
 
-    /** Бот для конкретного чата Telegram (chatId != 0). */
+    /** Бот для конкретного чата Telegram (chatId != 0), без определения города по геолокации. */
     public WeatherBot(UserBank userBank, WeatherService weatherService, long chatId) {
+        this(userBank, weatherService, chatId, null);
+    }
+
+    /** Бот для чата Telegram, который умеет определять город по присланной геолокации. */
+    public WeatherBot(UserBank userBank, WeatherService weatherService, long chatId,
+                      ReverseGeocoder geocoder) {
         this.userBank = userBank;
         this.weatherService = weatherService;
         this.chatId = chatId;
+        this.geocoder = geocoder;
     }
 
     /** Первое сообщение бота. Если чат уже знаком, здороваемся сразу и не спрашиваем имя. */
@@ -59,6 +68,34 @@ public class WeatherBot {
             case WAITING_COMMAND -> handleCommand(input);
             case FINISHED -> "Диалог завершён.";
         };
+    }
+
+    /**
+     * Обрабатывает присланную геолокацию: определяет по координатам город и сохраняет его в профиль.
+     * Работает на любом этапе после знакомства, а также когда бот ждёт город (при знакомстве
+     * или после команды «город»): тогда геолокация заменяет ручной ввод города.
+     */
+    public String replyLocation(double latitude, double longitude) {
+        if (state == BotState.FINISHED) {
+            return "Диалог завершён.";
+        }
+        if (state == BotState.WAITING_NAME) {
+            return "Сначала скажи, как тебя зовут.";
+        }
+        if (geocoder == null) {
+            return "Определение города по геолокации сейчас недоступно. Напиши название города.";
+        }
+
+        String city = geocoder.findCity(latitude, longitude);
+        if (city == null || city.isBlank()) {
+            return "Не удалось определить город по геолокации. Напиши название города вручную.";
+        }
+
+        String found = "Определил по геолокации: " + city + ".\n";
+        if (state == BotState.WAITING_CITY) {
+            return found + handleCity(city);   // знакомство: город вместо ручного ввода
+        }
+        return found + handleNewCity(city);    // WAITING_COMMAND или WAITING_NEW_CITY
     }
 
     private String handleName(String name) {

@@ -33,5 +33,6 @@
 * **Язык:** Java
 * **Сборка проекта:** Apache Maven
 * **Погодный сервис:** Open-Meteo API
+* **Геокодирование** OpenStreetMap Nominatim API
 * **Мессенджер:** Telegram Bots API
-* **Тестирование:** JUnit 5
+* **Тестирование:** JUnit 5, Mockito

@@ -13,11 +13,16 @@ import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
 import org.telegram.telegrambots.meta.generics.TelegramClient;
 import weatherbot.bot.BotState;
 import weatherbot.bot.WeatherBot;
+import weatherbot.service.DailyForecastScheduler;
 import weatherbot.service.NominatimGeocoder;
 import weatherbot.service.ReverseGeocoder;
 import weatherbot.service.WeatherService;
+import weatherbot.storage.SubscriptionBank;
 import weatherbot.storage.UserBank;
 
+import java.nio.file.Path;
+import java.time.DateTimeException;
+import java.time.ZoneId;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -35,6 +40,8 @@ public class TelegramBot implements LongPollingSingleThreadUpdateConsumer {
     private final WeatherService weatherService;
     private final TelegramClient telegramClient;
     private final ReverseGeocoder geocoder;
+    private final SubscriptionBank subscriptions;
+    private final DailyForecastScheduler scheduler;
     private final ReplyKeyboardMarkup locationKeyboard = createLocationKeyboard();
 
     private final Map<Long, WeatherBot> sessions = new ConcurrentHashMap<>();
@@ -46,13 +53,24 @@ public class TelegramBot implements LongPollingSingleThreadUpdateConsumer {
 
     public TelegramBot(UserBank userBank, String botToken, WeatherService weatherService,
                        ReverseGeocoder geocoder) {
+        this(userBank, botToken, weatherService, geocoder,
+                new SubscriptionBank(Path.of("subscriptions.txt")));
+    }
+
+    public TelegramBot(UserBank userBank, String botToken, WeatherService weatherService,
+                       ReverseGeocoder geocoder, SubscriptionBank subscriptions) {
         this.userBank = userBank;
         this.telegramClient = new OkHttpTelegramClient(botToken);
         this.weatherService = weatherService;
         this.geocoder = geocoder;
+        this.subscriptions = subscriptions;
         for (int i = 0; i < WORKERS; i++) {
             workers[i] = Executors.newSingleThreadExecutor();
         }
+
+        // ежедневная рассылка: фоновый поток раз в 30 секунд проверяет, кому пора отправить погоду
+        this.scheduler = new DailyForecastScheduler(subscriptions, userBank, weatherService, this::sendText);
+        this.scheduler.start(subscriptionZone());
     }
 
     @Override
@@ -81,7 +99,7 @@ public class TelegramBot implements LongPollingSingleThreadUpdateConsumer {
         try {
             WeatherBot bot = sessions.get(chatId);
             if (bot == null) {
-                bot = new WeatherBot(userBank, weatherService, chatId, geocoder);
+                bot = new WeatherBot(userBank, weatherService, chatId, geocoder, subscriptions);
                 sessions.put(chatId, bot);
                 String greeting = bot.start();
                 if (bot.getState() != BotState.WAITING_COMMAND) {
@@ -101,7 +119,7 @@ public class TelegramBot implements LongPollingSingleThreadUpdateConsumer {
         try {
             WeatherBot bot = sessions.get(chatId);
             if (bot == null || text.equals("/start")) {
-                bot = new WeatherBot(userBank, weatherService, chatId, geocoder);
+                bot = new WeatherBot(userBank, weatherService, chatId, geocoder, subscriptions);
                 sessions.put(chatId, bot);
                 sendText(chatId, bot.start());
                 return;
@@ -134,7 +152,7 @@ public class TelegramBot implements LongPollingSingleThreadUpdateConsumer {
     /** Клавиатура из одной кнопки, которая отправляет текущее местоположение пользователя. */
     private static ReplyKeyboardMarkup createLocationKeyboard() {
         KeyboardButton button = KeyboardButton.builder()
-                .text("Отправить геолокацию")
+                .text("📍 Отправить геолокацию")
                 .requestLocation(true)
                 .build();
         KeyboardRow row = new KeyboardRow();
@@ -143,5 +161,21 @@ public class TelegramBot implements LongPollingSingleThreadUpdateConsumer {
                 .keyboardRow(row)
                 .resizeKeyboard(true)
                 .build();
+    }
+
+    /**
+     * Часовой пояс, в котором понимается время рассылки. По умолчанию — пояс компьютера,
+     * на котором запущен бот; можно задать переменной окружения BOT_TIMEZONE.
+     */
+    private static ZoneId subscriptionZone() {
+        String name = System.getenv("BOT_TIMEZONE");
+        if (name != null && !name.isBlank()) {
+            try {
+                return ZoneId.of(name.trim());
+            } catch (DateTimeException e) {
+                System.err.println("Неизвестный часовой пояс BOT_TIMEZONE=" + name + ", беру системный.");
+            }
+        }
+        return ZoneId.systemDefault();
     }
 }

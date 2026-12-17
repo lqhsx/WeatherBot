@@ -43,6 +43,7 @@ public class TelegramBot implements LongPollingSingleThreadUpdateConsumer {
     private final SubscriptionBank subscriptions;
     private final DailyForecastScheduler scheduler;
     private final ReplyKeyboardMarkup locationKeyboard = createLocationKeyboard();
+    private final ReplyKeyboardMarkup commandsKeyboard = createCommandsKeyboard();
 
     private final Map<Long, WeatherBot> sessions = new ConcurrentHashMap<>();
     private final ExecutorService[] workers = new ExecutorService[WORKERS];
@@ -140,7 +141,7 @@ public class TelegramBot implements LongPollingSingleThreadUpdateConsumer {
         SendMessage message = SendMessage.builder()
                 .chatId(chatId)
                 .text(text)
-                .replyMarkup(locationKeyboard)   // кнопка «Отправить геолокацию» под полем ввода
+                .replyMarkup(keyboardFor(chatId))   // кнопки под полем ввода
                 .build();
         try {
             telegramClient.execute(message);
@@ -149,23 +150,65 @@ public class TelegramBot implements LongPollingSingleThreadUpdateConsumer {
         }
     }
 
+    /**
+     * Какие кнопки показать в этом чате. Когда бот ждёт команду, показываем все кнопки команд.
+     * Пока идёт знакомство или ввод города, кнопки команд не нужны (нажатие «Погода» стало бы
+     * именем или городом), поэтому остаётся только кнопка геолокации.
+     */
+    private ReplyKeyboardMarkup keyboardFor(long chatId) {
+        WeatherBot bot = sessions.get(chatId);
+        boolean waitingCommand = bot != null
+                ? bot.getState() == BotState.WAITING_COMMAND
+                : userBank.findByChatId(chatId) != null;  // сессии нет (после перезапуска), но чат знаком
+        return waitingCommand ? commandsKeyboard : locationKeyboard;
+    }
+
+    private static KeyboardButton textButton(String text) {
+        return KeyboardButton.builder().text(text).build();
+    }
+
+    /** Кнопки команд. Нажатие отправляет боту обычное сообщение с текстом кнопки. */
+    private static ReplyKeyboardMarkup createCommandsKeyboard() {
+        KeyboardRow weatherRow = new KeyboardRow();
+        weatherRow.add(textButton("Погода"));
+        weatherRow.add(textButton("Город"));
+
+        KeyboardRow profileRow = new KeyboardRow();
+        profileRow.add(textButton("Профиль"));
+        profileRow.add(textButton("Рассылка"));
+        profileRow.add(textButton("Выход"));
+
+        KeyboardRow locationRow = new KeyboardRow();
+        locationRow.add(locationButton());
+
+        return ReplyKeyboardMarkup.builder()
+                .keyboardRow(weatherRow)
+                .keyboardRow(profileRow)
+                .keyboardRow(locationRow)
+                .resizeKeyboard(true)
+                .build();
+    }
+
     /** Клавиатура из одной кнопки, которая отправляет текущее местоположение пользователя. */
     private static ReplyKeyboardMarkup createLocationKeyboard() {
-        KeyboardButton button = KeyboardButton.builder()
-                .text("📍 Отправить геолокацию")
-                .requestLocation(true)
-                .build();
         KeyboardRow row = new KeyboardRow();
-        row.add(button);
+        row.add(locationButton());
         return ReplyKeyboardMarkup.builder()
                 .keyboardRow(row)
                 .resizeKeyboard(true)
                 .build();
     }
 
+    private static KeyboardButton locationButton() {
+        return KeyboardButton.builder()
+                .text(" Отправить геолокацию")
+                .requestLocation(true)
+                .build();
+    }
+
     /**
      * Часовой пояс, в котором понимается время рассылки. По умолчанию — пояс компьютера,
-     * на котором запущен бот; можно задать переменной окружения BOT_TIMEZONE.
+     * на котором запущен бот; можно задать переменной окружения BOT_TIMEZONE (например, Asia/Yekaterinburg).
      */
     private static ZoneId subscriptionZone() {
         String name = System.getenv("BOT_TIMEZONE");
